@@ -108,6 +108,7 @@ export class TranslatorClient implements Translator {
   }
 
   public ready(): Promise<void> {
+    if (this.isDisposed) return Promise.reject(new Error('Translator disposed'));
     if (this.readyPromise) return this.readyPromise;
 
     this.readyPromise = new Promise<void>((resolve, reject) => {
@@ -191,6 +192,8 @@ export class TranslatorClient implements Translator {
   private handleWorkerError(err: Error) {
     if (this.isDisposed) return;
     this.readyReject?.(err);
+    for (const req of this.pendingRequests.values()) req.reject(err);
+    this.pendingRequests.clear();
   }
 
   private handleWorkerExit(code: number | null) {
@@ -254,6 +257,7 @@ export class TranslatorClient implements Translator {
     }
 
     await this.ready();
+    if (this.isDisposed || !this.worker) throw new Error('Translator unavailable');
     if (opts.signal?.aborted) {
       return units.map((u) => ({ id: u.id, text: u.text, ok: false, reason: 'aborted' }));
     }
@@ -310,6 +314,10 @@ export class TranslatorClient implements Translator {
       this.worker.postMessage({ type: 'dispose' });
       this.worker.kill();
       this.worker = null;
+    }
+    this.readyReject?.(new Error('Translator disposed'));
+    for (const req of this.pendingRequests.values()) {
+      req.reject(new Error('Translator disposed'));
     }
     this.pendingRequests.clear();
   }
