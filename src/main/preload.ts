@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('captionApi', {
   finishMediaPreload: () => ipcRenderer.invoke('media:finish'),
   cancelMediaPreload: () => ipcRenderer.invoke('media:cancel'),
   showMediaCaption: (text: string) => ipcRenderer.send('media:caption', text),
+  startTabAudio: (tabId: number, cloudConsent: boolean) => ipcRenderer.invoke('tab-audio:start', tabId, cloudConsent),
   start: (cloudConsent: boolean) => ipcRenderer.invoke('session:start', cloudConsent),
   stop: () => ipcRenderer.invoke('session:stop'),
   sendAudio: (chunk: { buffer: ArrayBuffer; capturedAt: number }) => ipcRenderer.invoke('audio:chunk', chunk),
