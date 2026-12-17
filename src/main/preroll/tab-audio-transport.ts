@@ -1,4 +1,5 @@
 import http from 'node:http';
+import type { Duplex } from 'node:stream';
 import { WebSocketServer } from 'ws';
 import { TabAudioSession } from './tab-audio-session';
 import { TAB_AUDIO_FRAME_BYTES } from './tab-audio-protocol';
@@ -6,9 +7,9 @@ import { TAB_AUDIO_FRAME_BYTES } from './tab-audio-protocol';
 // Mount on a dedicated loopback HTTP server, never on a public listener.
 export function mountTabAudioTransport(server: http.Server, session: TabAudioSession): () => void {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4096, perMessageDeflate: false });
-  const upgrade: Parameters<http.Server['on']>[1] = (request, socket, head) => {
+  const upgrade = (request: http.IncomingMessage, socket: Duplex, head: Buffer) => {
     if (request.url !== '/tab-audio' || !/^chrome-extension:\/\/[a-p]{32}$/.test(request.headers.origin || '') ||
-        socket.remoteAddress !== '127.0.0.1') {
+        request.socket.remoteAddress !== '127.0.0.1') {
       socket.destroy();
       return;
     }
