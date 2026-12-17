@@ -85,6 +85,8 @@ let overlayWindow: BrowserWindow | null = null;
 let asrWorker: Worker | null = null;
 let localWorkerReady: Promise<void> | null = null;
 let translatorClient: TranslatorClient | null = null;
+let liveTranslationEpoch = 0;
+let liveTranslationAbort = new AbortController();
 let translatorInstallPromise: Promise<void> | null = null;
 let prerollSession: PrerollSession | null = null;
 const languageId = new LanguageIdentifier(5);
@@ -324,7 +326,7 @@ function ensureLocalWorker(language: string): Promise<void> {
         broadcast('metrics', { captureToInferenceMs: Math.max(0, message.producedAt - message.capturedAt), inferenceMs: message.inferenceMs, queuedChunks: inFlightChunks, inFlightAudioMs, droppedChunks });
         if (mediaPreloading) broadcast('media-progress', { currentMs: mediaCurrentMs, durationMs: mediaDurationMs, queuedChunks: inFlightChunks });
       }
-      if (message.type === 'final' && message.text) {
+      if (message.type === 'final' && message.text && (running || mediaPreloading)) {
         if (mediaPreloading) mediaCues.push({ startMs: message.startAt ?? 0, endMs: Math.max(message.endAt ?? 0, (message.startAt ?? 0) + 250), text: message.text });
         else {
           const s = readSettings();
@@ -332,10 +334,25 @@ function ensureLocalWorker(language: string): Promise<void> {
             const src = s.language !== 'auto' ? (toTranslateGemmaCode(s.language) || 'en') : languageId.vote(message.text);
             const tgt = toTranslateGemmaCode(s.outputLanguage) || 'vi';
             const startAt = message.startAt ?? message.capturedAt ?? Date.now(); const endAt = message.endAt ?? Date.now();
-            void translatorClient.translate([{ id: `live-${startAt}`, startMs: startAt, endMs: endAt, text: message.text, src, tgt }]).then((res) => {
-              const out = res[0]?.text || message.text; commitCaption(out, startAt, endAt);
-              broadcast('caption', { final: out, partial: '', captureAt: startAt, producedAt: Date.now(), inferenceMs: 0 });
-            }).catch(() => commitCaption(message.text, startAt, endAt));
+            const epoch = liveTranslationEpoch;
+            const signal = liveTranslationAbort.signal;
+            const current = () => running && epoch === liveTranslationEpoch && !signal.aborted;
+            const fail = (reason: string) => {
+              if (!current()) return;
+              broadcast('status', { state: 'warning', message: 'Local translation: ' + reason });
+              commitCaption(message.text, startAt, endAt);
+              broadcast('caption', { final: message.text, partial: '', captureAt: startAt, producedAt: Date.now(), inferenceMs: 0 });
+            };
+            if (translatorClient.stats().queued >= 4) {
+              fail('queue full; showing source caption');
+            } else {
+              void translatorClient.translate([{ id: `live-${startAt}`, startMs: startAt, endMs: endAt, text: message.text, src, tgt }], { signal }).then((res) => {
+                if (!current()) return;
+                if (!res[0]?.ok || !res[0].text) { fail(res[0]?.reason || 'translation failed'); return; }
+                const out = res[0].text; commitCaption(out, startAt, endAt);
+                broadcast('caption', { final: out, partial: '', captureAt: startAt, producedAt: Date.now(), inferenceMs: 0 });
+              }).catch((error) => fail(String(error)));
+            }
           } else commitCaption(message.text, message.startAt ?? message.capturedAt ?? Date.now(), message.endAt ?? Date.now());
         }
       }
@@ -397,6 +414,9 @@ async function startTranscription() {
 }
 async function stopTranscription() {
   running = false;
+  liveTranslationEpoch++;
+  liveTranslationAbort.abort();
+  liveTranslationAbort = new AbortController();
   if (liveSession) { try { liveSession.sendRealtimeInput({ audioStreamEnd: true }); liveSession.close(); } catch { /* connection already closed */ } liveSession = null; liveClient = null; }
   flushAggregate(true); asrWorker?.postMessage({ control: 'reset' });
   broadcast('metrics', { droppedChunks, queuedChunks: 0, p50Ms: percentile(visibleLatencies, .5), p95Ms: percentile(visibleLatencies, .95), p99Ms: percentile(visibleLatencies, .99) });
