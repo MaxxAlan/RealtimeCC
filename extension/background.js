@@ -1,6 +1,7 @@
 // RealtimeCC Background Service Worker
 const DEFAULT_PORT = 9876;
 let ws = null;
+let authenticated = false;
 let reconnectTimer = null;
 let reconnectDelayMs = 1000;
 let config = { port: DEFAULT_PORT, token: '' };
@@ -26,8 +27,10 @@ chrome.storage.onChanged.addListener((changes) => {
   }
   if (changed) {
     if (ws) {
-      ws.close();
+      const previous = ws;
       ws = null;
+      authenticated = false;
+      previous.close();
     }
     connectWebSocket();
   }
@@ -44,14 +47,24 @@ function connectWebSocket() {
     return;
   }
 
-  ws.onopen = () => {
+  const socket = ws;
+  socket.onopen = () => {
+    if (ws !== socket) return;
     reconnectDelayMs = 1000;
-    sendWs({
+    socket.send(JSON.stringify({
       type: 'hello',
       v: 1,
       token: config.token,
       browser: 'chrome'
-    });
+    }));
+  };
+
+  socket.onmessage = (event) => {
+    if (ws !== socket) return;
+    try {
+      const msg = JSON.parse(event.data);
+      if (msg.type === 'hello-ack' && msg.status === 'authenticated') {
+        authenticated = true;
 
     // Send latest media for all active tabs
     for (const [tabId, data] of activeTabs) {
@@ -59,12 +72,9 @@ function connectWebSocket() {
         sendWs({ type: 'media', tabId, ...data.lastMedia });
       }
     }
-  };
-
-  ws.onmessage = (event) => {
-    try {
-      const msg = JSON.parse(event.data);
-      if (msg.type === 'command') {
+        return;
+      }
+      if (authenticated && msg.type === 'command') {
         const targetTab = activeTabs.get(msg.tabId);
         if (targetTab && targetTab.port) {
           targetTab.port.postMessage(msg);
@@ -78,13 +88,15 @@ function connectWebSocket() {
     } catch {}
   };
 
-  ws.onclose = () => {
+  socket.onclose = (event) => {
+    if (ws !== socket) return;
     ws = null;
-    scheduleReconnect();
+    authenticated = false;
+    if (event.code !== 1008) scheduleReconnect();
   };
 
-  ws.onerror = () => {
-    if (ws) ws.close();
+  socket.onerror = () => {
+    socket.close();
   };
 }
 
@@ -98,7 +110,7 @@ function scheduleReconnect() {
 }
 
 function sendWs(data) {
-  if (ws && ws.readyState === WebSocket.OPEN) {
+  if (authenticated && ws && ws.readyState === WebSocket.OPEN) {
     try {
       ws.send(JSON.stringify(data));
     } catch {}
