@@ -33,6 +33,7 @@ export class ExtensionBridge {
   private server: http.Server | null = null;
   private wss: WebSocketServer | null = null;
   private activeMediaMap = new Map<number, ActiveMediaInfo>();
+  private mediaOwners = new Map<number, WebSocket>();
   private activeTabId: number | null = null;
   private authenticatedSockets = new Set<WebSocket>();
 
@@ -125,8 +126,11 @@ export class ExtensionBridge {
         });
 
         ws.on('close', () => {
-          this.authenticatedSockets.delete(ws);
-          this.onConnectionChange?.(this.authenticatedSockets.size > 0);
+          const wasAuthenticated = this.authenticatedSockets.delete(ws);
+          for (const [tabId, owner] of this.mediaOwners) {
+            if (owner === ws) this.removeMedia(tabId);
+          }
+          if (wasAuthenticated) this.onConnectionChange?.(this.isConnected());
         });
       });
 
@@ -161,6 +165,7 @@ export class ExtensionBridge {
     }
     this.authenticatedSockets.clear();
     this.activeMediaMap.clear();
+    this.mediaOwners.clear();
     this.activeTabId = null;
   }
 
@@ -171,10 +176,10 @@ export class ExtensionBridge {
       tabId: cmd.tabId ?? this.activeTabId
     });
 
-    for (const ws of this.authenticatedSockets) {
-      if (ws.readyState === WebSocket.OPEN) {
-        try { ws.send(payload); } catch {}
-      }
+    const tabId = cmd.tabId ?? this.activeTabId;
+    const ws = tabId === null ? undefined : this.mediaOwners.get(tabId);
+    if (ws && this.authenticatedSockets.has(ws) && ws.readyState === WebSocket.OPEN) {
+      try { ws.send(payload); } catch {}
     }
   }
 
@@ -198,7 +203,11 @@ export class ExtensionBridge {
       return;
     }
 
-    const tabId = typeof msg.tabId === 'number' ? msg.tabId : 0;
+    if (!Number.isSafeInteger(msg.tabId) || msg.tabId < 0) return;
+    const tabId: number = msg.tabId;
+    const owner = this.mediaOwners.get(tabId);
+    if (owner && owner !== ws) return;
+    if (msg.type !== 'media' && owner !== ws) return;
 
     if (msg.type === 'media') {
       const media: ActiveMediaInfo = {
@@ -215,6 +224,7 @@ export class ExtensionBridge {
         lastUpdatedAt: Date.now()
       };
 
+      this.mediaOwners.set(tabId, ws);
       this.activeMediaMap.set(tabId, media);
 
       // Set as active tab if playing or if first tab
@@ -244,12 +254,7 @@ export class ExtensionBridge {
       }
     } else if (msg.type === 'event') {
       if (msg.name === 'tab_closed') {
-        this.activeMediaMap.delete(tabId);
-        if (this.activeTabId === tabId) {
-          const nextActive = Array.from(this.activeMediaMap.values())[0] || null;
-          this.activeTabId = nextActive ? nextActive.tabId : null;
-          this.onActiveMediaChange?.(nextActive);
-        }
+        this.removeMedia(tabId);
       } else {
         if (msg.name === 'play') {
           this.activeTabId = tabId;
@@ -263,6 +268,17 @@ export class ExtensionBridge {
         });
       }
     }
+  }
+
+  private removeMedia(tabId: number): void {
+    this.mediaOwners.delete(tabId);
+    this.activeMediaMap.delete(tabId);
+    if (this.activeTabId !== tabId) return;
+    const remaining = Array.from(this.activeMediaMap.values());
+    remaining.sort((a, b) => Number(a.paused) - Number(b.paused) || b.lastUpdatedAt - a.lastUpdatedAt);
+    const next = remaining[0] ?? null;
+    this.activeTabId = next?.tabId ?? null;
+    this.onActiveMediaChange?.(next);
   }
 
   private verifyToken(provided: unknown): boolean {
