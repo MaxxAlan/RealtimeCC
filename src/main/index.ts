@@ -15,6 +15,12 @@ import { LanguageIdentifier } from './preroll/language-id';
 import { PrerollSession } from './preroll/preroll-session';
 import { AsrBatchClient } from './preroll/asr-batch-client';
 import { CueStore } from './preroll/cue-store';
+import { TabAudioSession } from './preroll/tab-audio-session';
+import { startTabAudioServer } from './preroll/tab-audio-server';
+
+const tabAudioSession = new TabAudioSession(chunk => handleAudio(chunk));
+let tabAudioServer: Awaited<ReturnType<typeof startTabAudioServer>> | null = null;
+let tabAudioSource = false;
 
 export type PrerollSettings = {
   enabled: boolean;
@@ -417,6 +423,8 @@ async function startTranscription() {
 }
 async function stopTranscription() {
   running = false;
+  tabAudioSession.stop();
+  tabAudioSource = false;
   liveTranslationEpoch++;
   liveTranslationAbort.abort();
   liveTranslationAbort = new AbortController();
@@ -504,6 +512,17 @@ app.whenReady().then(() => {
   ipcMain.handle('gemini:key:clear', () => { if (fs.existsSync(geminiKeyPath())) fs.unlinkSync(geminiKeyPath()); return true; });
   ipcMain.handle('settings:save', (_e, patch) => { const valid = validateSettingsPatch(patch); const s = { ...readSettings(), ...valid }; saveSettings(s); if (valid.hotkey && valid.hotkey !== activeHotkey) setHotkey(valid.hotkey); return { ...s, modelInstalled: modelInstalled(), translatorInstalled: translatorInstalled(), hasGeminiKey: hasGeminiKey(), captionCount: exportCues.length }; });
   ipcMain.handle('model:download', async () => { await installModel(); if (readSettings().provider === 'local') await ensureLocalWorker(readSettings().language); return true; });
+  ipcMain.handle('tab-audio:start', async (_e, tabId: unknown, cloudConsent: unknown) => {
+    if (running || mediaPreloading || tabAudioSource) throw new Error('Stop the current session first.');
+    if (typeof tabId !== 'number' || !Number.isSafeInteger(tabId) || tabId < 0) throw new Error('Invalid tab ID.');
+    if (readSettings().provider === 'gemini' && cloudConsent !== true) throw new Error('Confirm cloud audio sharing first.');
+    tabAudioSource = true;
+    try {
+      tabAudioServer ??= await startTabAudioServer(tabAudioSession);
+      await startTranscription();
+      return { port: tabAudioServer.port, nonce: tabAudioSession.begin(tabId), tabId };
+    } catch (error) { await stopTranscription(); throw error; }
+  });
   ipcMain.handle('session:start', async (_e, cloudConsent: unknown) => {
     if (readSettings().provider === 'gemini' && cloudConsent !== true) throw new Error('Confirm that system audio will be sent to Google before starting.');
     const s = readSettings();
@@ -639,7 +658,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('media:cancel', async () => { mediaPreloading = false; mediaCues = []; await stopTranscription(); return true; });
   ipcMain.on('media:caption', (_e, text: unknown) => { if (typeof text !== 'string' || text.length > 2000) return; broadcast('caption', { final: text, partial: '', source: 'media' }); });
-  ipcMain.handle('audio:chunk', (_e, chunk: { buffer: ArrayBuffer; capturedAt: number }) => { if (!chunk || !(chunk.buffer instanceof ArrayBuffer) || chunk.buffer.byteLength > 16384 || typeof chunk.capturedAt !== 'number' || !Number.isFinite(chunk.capturedAt)) throw new Error('Invalid audio chunk.'); handleAudio(chunk); });
+  ipcMain.handle('audio:chunk', (_e, chunk: { buffer: ArrayBuffer; capturedAt: number }) => { if (!chunk || !(chunk.buffer instanceof ArrayBuffer) || chunk.buffer.byteLength > 16384 || typeof chunk.capturedAt !== 'number' || !Number.isFinite(chunk.capturedAt)) throw new Error('Invalid audio chunk.'); if (!tabAudioSource) handleAudio(chunk); });
   ipcMain.on('caption:visible', (_e, payload: { captureAt: number; inferenceMs: number; producedAt: number }) => {
     if (!payload || typeof payload.captureAt !== 'number' || !Number.isFinite(payload.captureAt)) return;
     const visibleAt = Date.now();
@@ -657,4 +676,4 @@ app.whenReady().then(() => {
   if (readSettings().provider === 'local' && modelInstalled()) void ensureLocalWorker(readSettings().language).catch((error) => broadcast('status', { state: 'error', message: `Local model preload failed: ${error instanceof Error ? error.message : String(error)}` }));
   app.on('activate', () => { if (!mainWindow) createWindows(); });
 });
-app.on('before-quit', () => { quitting = true; void stopTranscription(); if (prerollSession) void prerollSession.dispose(); if (translatorClient) void translatorClient.dispose(); const worker = asrWorker; asrWorker = null; localWorkerReady = null; if (worker) void worker.terminate(); globalShortcut.unregisterAll(); });
+app.on('before-quit', () => { quitting = true; if (tabAudioServer) void tabAudioServer.stop().catch(() => {}); void stopTranscription(); if (prerollSession) void prerollSession.dispose(); if (translatorClient) void translatorClient.dispose(); const worker = asrWorker; asrWorker = null; localWorkerReady = null; if (worker) void worker.terminate(); globalShortcut.unregisterAll(); });
