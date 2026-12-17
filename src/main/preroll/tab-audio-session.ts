@@ -3,7 +3,7 @@ import { decodeTabAudioFrame, TabAudioSequence } from './tab-audio-protocol';
 
 export class TabAudioSession {
   private active: { tabId: number; nonce: string; sequence: TabAudioSequence; owner: object | null } | null = null;
-  constructor(private readonly onAudio: (chunk: { buffer: ArrayBuffer; capturedAt: number }) => void) {}
+  constructor(private readonly onAudio: (chunk: { buffer: ArrayBuffer; capturedAt: number }) => void, private readonly onDisconnect?: () => void) {}
 
   // Only the trusted desktop session controller may call begin.
   begin(tabId: number): string {
@@ -33,7 +33,7 @@ export class TabAudioSession {
   }
 
   disconnect(owner: object): void {
-    if (this.active?.owner === owner) this.stop();
+    if (this.active?.owner === owner) { this.stop(); this.onDisconnect?.(); }
   }
 
   stop(): void { this.active = null; }
