@@ -7,13 +7,15 @@ async function stopCapture() {
   capture = null;
   if (!old) return;
   old.stream.getTracks().forEach(track => track.stop());
-  old.node?.disconnect();
-  old.source?.disconnect();
+  try { old.node?.disconnect(); } catch {}
+  try { old.source?.disconnect(); } catch {}
   await old.context?.close().catch(() => {});
 }
 async function startCapture(streamId) {
-  await stopCapture();
+  const stopping = stopCapture();
   const epoch = generation;
+  await stopping;
+  if (epoch !== generation) throw new Error('Capture cancelled');
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { mandatory: { chromeMediaSource: 'tab', chromeMediaSourceId: streamId } },
     video: false
@@ -30,6 +32,8 @@ async function startCapture(streamId) {
     if (capture !== current) throw new Error('Capture cancelled');
     current.source = context.createMediaStreamSource(stream);
     current.node = new AudioWorkletNode(context, 'realtimecc-pcm');
+    // Do not queue PCM messages until an authenticated transport is attached.
+    current.node.port.onmessage = () => {};
     current.source.connect(current.node).connect(context.destination);
     for (const track of stream.getTracks()) {
       track.addEventListener('ended', () => { if (capture === current) void stopCapture(); });
