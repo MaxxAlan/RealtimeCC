@@ -78,11 +78,6 @@ function connectWebSocket() {
         const targetTab = activeTabs.get(msg.tabId);
         if (targetTab && targetTab.port) {
           targetTab.port.postMessage(msg);
-        } else {
-          // If no specific tabId, broadcast command to all active tabs
-          for (const [, data] of activeTabs) {
-            data.port?.postMessage(msg);
-          }
         }
       }
     } catch {}
@@ -121,26 +116,30 @@ function sendWs(data) {
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'realtimecc-video') return;
 
-  const tabId = port.sender?.tab?.id ?? Date.now();
+  const tabId = port.sender?.tab?.id;
+  if (!Number.isSafeInteger(tabId) || tabId < 0 || port.sender?.frameId !== 0) { port.disconnect(); return; }
+  const previous = activeTabs.get(tabId);
   activeTabs.set(tabId, { port, lastMedia: null });
+  if (previous) { try { previous.port.disconnect(); } catch {} }
 
   port.onMessage.addListener((msg) => {
-    if (!msg || typeof msg !== 'object') return;
+    if (activeTabs.get(tabId)?.port !== port || !msg || typeof msg !== 'object') return;
 
     if (msg.type === 'media') {
       const tabData = activeTabs.get(tabId);
       if (tabData) tabData.lastMedia = msg;
-      sendWs({ type: 'media', tabId, ...msg });
+      sendWs({ type: 'media', ...msg, tabId });
     } else if (msg.type === 'tick') {
-      sendWs({ type: 'tick', tabId, ...msg });
+      sendWs({ type: 'tick', ...msg, tabId });
     } else if (msg.type === 'event') {
-      sendWs({ type: 'event', tabId, ...msg });
+      sendWs({ type: 'event', ...msg, tabId });
     } else if (msg.type === 'autoplay_rejected') {
       sendWs({ type: 'event', tabId, name: 'autoplay_rejected', message: msg.message });
     }
   });
 
   port.onDisconnect.addListener(() => {
+    if (activeTabs.get(tabId)?.port !== port) return;
     activeTabs.delete(tabId);
     sendWs({ type: 'event', tabId, name: 'tab_closed' });
   });
