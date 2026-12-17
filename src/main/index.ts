@@ -357,6 +357,9 @@ function ensureLocalWorker(language: string): Promise<void> {
         }
       }
       if (message.type === 'caption' && running && !mediaPreloading) {
+        const settings = readSettings();
+        // Translated finals are published by the translation pipeline, not raw ASR.
+        if (settings.provider === 'local' && settings.outputLanguage !== 'same' && translatorClient) return;
         const payload = { final: message.partial ? '' : message.text, partial: message.partial ? message.text : '', captureAt: message.captureAt, producedAt: message.producedAt, inferenceMs: message.inferenceMs };
         benchLog({ type: 'caption', text: message.text, partial: !!message.partial, captureAt: message.captureAt, producedAt: message.producedAt, inferenceMs: message.inferenceMs });
         broadcast('caption', payload);
