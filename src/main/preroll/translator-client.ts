@@ -127,9 +127,9 @@ export class TranslatorClient implements Translator {
       const worker = this.spawnWorker();
       this.worker = worker;
 
-      worker.on('message', (msg: any) => this.handleWorkerMessage(msg));
-      worker.on('error', (err: Error) => this.handleWorkerError(err));
-      worker.on('exit', (code: number | null) => this.handleWorkerExit(code));
+      worker.on('message', (msg: any) => { if (this.worker === worker && !this.isDisposed) this.handleWorkerMessage(msg); });
+      worker.on('error', (err: Error) => { if (this.worker === worker) this.handleWorkerError(err); });
+      worker.on('exit', (code: number | null) => { if (this.worker === worker) this.handleWorkerExit(code); });
 
       worker.postMessage({
         type: 'init',
@@ -199,17 +199,17 @@ export class TranslatorClient implements Translator {
   private handleWorkerExit(code: number | null) {
     if (this.isDisposed) return;
     this.worker = null;
+    this.readyReject?.(new Error(`Worker exited with code ${code}`));
 
     // Retry or reject in-flight requests
     const inFlight = Array.from(this.pendingRequests.entries());
     this.pendingRequests.clear();
 
-    for (const [, req] of inFlight) {
+    for (const [reqId, req] of inFlight) {
       if (!req.retried) {
         // Queue for automatic retry upon worker restart
         req.retried = true;
-        const newReqId = `retry-${this.nextReqId++}`;
-        this.pendingRequests.set(newReqId, req);
+        this.pendingRequests.set(reqId, req);
       } else {
         // Already retried: fall back to source text
         req.resolve(
@@ -227,12 +227,15 @@ export class TranslatorClient implements Translator {
     if (this.restartCount < 5) {
       const delay = Math.min(500 * Math.pow(2, this.restartCount), 8000);
       this.restartCount++;
+      this.readyPromise = new Promise<void>((resolve, reject) => {
+        this.readyResolve = resolve;
+        this.readyReject = reject;
+      });
+      void this.readyPromise.catch(() => {});
       this.restartTimer = setTimeout(() => {
-        this.readyPromise = new Promise<void>((resolve, reject) => {
-          this.readyResolve = resolve;
-          this.readyReject = reject;
-          this.initWorker();
-        });
+        this.restartTimer = null;
+        if (this.isDisposed) return;
+        this.initWorker();
         void this.readyPromise.then(() => {
           // Re-send retried requests
           for (const [reqId, req] of this.pendingRequests.entries()) {
@@ -242,8 +245,15 @@ export class TranslatorClient implements Translator {
               units: req.units,
             });
           }
+        }).catch((error) => {
+          for (const req of this.pendingRequests.values()) req.reject(error);
+          this.pendingRequests.clear();
         });
       }, delay);
+    } else {
+      for (const req of this.pendingRequests.values()) req.reject(new Error('Translator restart limit reached'));
+      this.pendingRequests.clear();
+      this.readyPromise = null;
     }
   }
 
@@ -266,7 +276,7 @@ export class TranslatorClient implements Translator {
 
     return new Promise((resolve, reject) => {
       const abortListener = () => {
-        this.worker?.postMessage({ type: 'abort', reqId });
+        try { this.worker?.postMessage({ type: 'abort', reqId }); } catch { /* worker disconnected */ }
         this.pendingRequests.delete(reqId);
         resolve(units.map((u) => ({ id: u.id, text: u.text, ok: false, reason: 'aborted' })));
       };
@@ -311,8 +321,8 @@ export class TranslatorClient implements Translator {
       this.restartTimer = null;
     }
     if (this.worker) {
-      this.worker.postMessage({ type: 'dispose' });
-      this.worker.kill();
+      try { this.worker.postMessage({ type: 'dispose' }); } catch { /* worker disconnected */ }
+      try { this.worker.kill(); } catch { /* already exited */ }
       this.worker = null;
     }
     this.readyReject?.(new Error('Translator disposed'));
