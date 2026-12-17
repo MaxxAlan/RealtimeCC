@@ -3,6 +3,7 @@ const DEFAULT_PORT = 9876;
 let ws = null;
 let authenticated = false;
 let reconnectTimer = null;
+let handshakeTimer = null;
 let reconnectDelayMs = 1000;
 let config = { port: DEFAULT_PORT, token: '' };
 
@@ -26,6 +27,8 @@ chrome.storage.onChanged.addListener((changes) => {
     changed = true;
   }
   if (changed) {
+    if (handshakeTimer) { clearTimeout(handshakeTimer); handshakeTimer = null; }
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     if (ws) {
       const previous = ws;
       ws = null;
@@ -50,7 +53,7 @@ function connectWebSocket() {
   const socket = ws;
   socket.onopen = () => {
     if (ws !== socket) return;
-    reconnectDelayMs = 1000;
+    handshakeTimer = setTimeout(() => { if (ws === socket && !authenticated) socket.close(); }, 5000);
     socket.send(JSON.stringify({
       type: 'hello',
       v: 1,
@@ -65,6 +68,8 @@ function connectWebSocket() {
       const msg = JSON.parse(event.data);
       if (msg.type === 'hello-ack' && msg.status === 'authenticated') {
         authenticated = true;
+        reconnectDelayMs = 1000;
+        if (handshakeTimer) { clearTimeout(handshakeTimer); handshakeTimer = null; }
 
     // Send latest media for all active tabs
     for (const [tabId, data] of activeTabs) {
@@ -87,6 +92,7 @@ function connectWebSocket() {
     if (ws !== socket) return;
     ws = null;
     authenticated = false;
+    if (handshakeTimer) { clearTimeout(handshakeTimer); handshakeTimer = null; }
     if (event.code !== 1008) scheduleReconnect();
   };
 
@@ -132,6 +138,7 @@ chrome.runtime.onConnect.addListener((port) => {
     } else if (msg.type === 'tick') {
       sendWs({ type: 'tick', ...msg, tabId });
     } else if (msg.type === 'event') {
+      if (msg.name === 'tab_closed') activeTabs.get(tabId).lastMedia = null;
       sendWs({ type: 'event', ...msg, tabId });
     } else if (msg.type === 'autoplay_rejected') {
       sendWs({ type: 'event', tabId, name: 'autoplay_rejected', message: msg.message });
