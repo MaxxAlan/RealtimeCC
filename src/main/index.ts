@@ -569,13 +569,19 @@ app.whenReady().then(() => {
     if (provider === 'gemini' && cloudConsent !== true) throw new Error('Confirm cloud audio sharing before switching to Google Live.');
     if (mediaPreloading) throw new Error('Wait for media subtitle preparation to finish before switching providers.');
     const previous = readSettings(); if (previous.provider === targetProvider) return { ...previous, modelInstalled: modelInstalled(), translatorInstalled: translatorInstalled(), hasGeminiKey: hasGeminiKey(), captionCount: exportCues.length };
-    const next: Settings = { ...previous, provider: targetProvider, ...(targetProvider === 'local' && previous.outputLanguage !== 'same' && !translatorInstalled() ? { outputLanguage: 'same' } : {}), ...(targetProvider === 'local' && previous.language !== 'auto' && !localReadyLanguages.has(previous.language) ? { language: 'auto' } : {}) };
+    const next: Settings = { ...previous, provider: targetProvider };
     if (targetProvider === 'local' && !modelInstalled()) throw new Error('Download the local speech model before switching to local recognition.');
     if (targetProvider === 'local' && next.outputLanguage !== 'same' && !translatorInstalled()) throw new Error('Download the local translator model before switching to local translation.');
+    if (targetProvider === 'local' && next.language !== 'auto' && !localReadyLanguages.has(next.language)) throw new Error('Select a local-ready source language before switching providers.');
+    if (targetProvider === 'local' && next.outputLanguage !== 'same') {
+      const src = next.language === 'auto' ? 'en' : toTranslateGemmaCode(next.language);
+      const tgt = toTranslateGemmaCode(next.outputLanguage);
+      if (!src || !tgt || !isSupportedPair(src, tgt)) throw new Error('That language pair is not supported by the local translator.');
+    }
     if (targetProvider === 'gemini' && !hasGeminiKey()) throw new Error('Add a Google AI API key before switching to Google Live.');
     const wasRunning = running; if (wasRunning) await stopTranscription(); saveSettings(next);
     try { if (wasRunning) await startTranscription(); return { ...next, modelInstalled: modelInstalled(), translatorInstalled: translatorInstalled(), hasGeminiKey: hasGeminiKey(), captionCount: exportCues.length }; }
-    catch (error) { saveSettings(previous); if (wasRunning) await startTranscription().catch(() => {}); throw error; }
+    catch (error) { await stopTranscription(); saveSettings(previous); if (wasRunning && previous.provider === 'local') await startTranscription().catch(() => {}); throw error; }
   });
   ipcMain.handle('session:reconfigure', async (_e, patch: unknown) => {
     const valid = validateSettingsPatch(patch); const previous = readSettings(); const next = { ...previous, ...valid };
