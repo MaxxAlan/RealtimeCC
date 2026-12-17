@@ -4,19 +4,29 @@
   let activeVideo = null;
   let tickInterval = null;
   let isDrmDetected = false;
+  let reconnectTimer = null;
+  function scheduleReconnect() {
+    if (reconnectTimer !== null) return;
+    reconnectTimer = setTimeout(() => { reconnectTimer = null; connectToBackground(); }, 2000);
+  }
 
   function connectToBackground() {
+    if (port) return;
     try {
       port = chrome.runtime.connect({ name: 'realtimecc-video' });
-      port.onMessage.addListener(handleCommand);
-      port.onDisconnect.addListener(() => {
+      const connection = port;
+      connection.onMessage.addListener((msg) => { if (port === connection) handleCommand(msg); });
+      connection.onDisconnect.addListener(() => {
+        if (port !== connection) return;
         port = null;
-        setTimeout(connectToBackground, 2000);
+        scheduleReconnect();
       });
       // Initial video detection
       findMainVideo();
+      sendMediaUpdate();
     } catch {
       port = null;
+      scheduleReconnect();
     }
   }
 
@@ -44,6 +54,7 @@
       port.postMessage({ type, ...payload });
     } catch {
       port = null;
+      scheduleReconnect();
     }
   }
 
@@ -84,6 +95,7 @@
     if (activeVideo === video) return;
     detachVideoListeners();
     activeVideo = video;
+    isDrmDetected = false;
 
     const onEncrypted = () => {
       isDrmDetected = true;
@@ -163,7 +175,7 @@
   function findMainVideo() {
     const videos = Array.from(document.querySelectorAll('video'));
     if (videos.length === 0) {
-      if (activeVideo) detachVideoListeners();
+      if (activeVideo) { sendPortMessage('event', { name: 'tab_closed' }); detachVideoListeners(); }
       return;
     }
 
@@ -188,6 +200,9 @@
 
     if (best && best !== activeVideo) {
       attachVideoListeners(best);
+    } else if (!best && activeVideo) {
+      sendPortMessage('event', { name: 'tab_closed' });
+      detachVideoListeners();
     }
   }
 
