@@ -18,7 +18,9 @@ import { CueStore } from './preroll/cue-store';
 import { TabAudioSession } from './preroll/tab-audio-session';
 import { startTabAudioServer } from './preroll/tab-audio-server';
 
-const tabAudioSession = new TabAudioSession(chunk => handleAudio(chunk));
+const tabAudioSession = new TabAudioSession(chunk => handleAudio(chunk), () => {
+  if (tabAudioSource) void stopTranscription().catch(() => {});
+});
 let tabAudioServer: Awaited<ReturnType<typeof startTabAudioServer>> | null = null;
 let tabAudioSource = false;
 
