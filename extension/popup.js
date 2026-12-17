@@ -12,8 +12,12 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   saveBtn.addEventListener('click', () => {
-    const port = Number(portInput.value.trim()) || 9876;
+    const port = Number(portInput.value.trim() || 9876);
     const token = tokenInput.value.trim();
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      statusText.textContent = 'Invalid port';
+      return;
+    }
 
     chrome.storage.local.set({ port, token }, () => {
       statusText.textContent = 'Settings saved. Connecting...';
@@ -22,7 +26,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   function checkConnection() {
-    const port = Number(portInput.value.trim()) || 9876;
+    const port = Number(portInput.value.trim() || 9876);
     const token = tokenInput.value.trim();
 
     if (!token) {
@@ -33,12 +37,33 @@ document.addEventListener('DOMContentLoaded', () => {
 
     try {
       const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
-      ws.onopen = () => {
-        dot.className = 'badge connected';
-        statusText.textContent = 'Connected to RealtimeCC';
+      const timeout = setTimeout(() => {
+        dot.className = 'badge';
+        statusText.textContent = 'Authentication timed out';
         ws.close();
+      }, 3000);
+      let authenticated = false;
+      ws.onopen = () => ws.send(JSON.stringify({ type: 'hello', v: 1, token, browser: 'chrome' }));
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type !== 'hello-ack' || msg.status !== 'authenticated') return;
+          authenticated = true;
+          clearTimeout(timeout);
+          dot.className = 'badge connected';
+          statusText.textContent = 'Authenticated with RealtimeCC';
+          ws.close();
+        } catch {}
+      };
+      ws.onclose = (event) => {
+        clearTimeout(timeout);
+        if (!authenticated && event.code === 1008) {
+          dot.className = 'badge';
+          statusText.textContent = 'Invalid pairing token';
+        }
       };
       ws.onerror = () => {
+        clearTimeout(timeout);
         dot.className = 'badge';
         statusText.textContent = 'App not running or port blocked';
       };
